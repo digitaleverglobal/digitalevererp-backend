@@ -1,0 +1,94 @@
+const router = require("express").Router();
+const { ENUM_USER_ROLE } = require("../../enums/user");
+const auth = require("../../middlewares/auth");
+const {
+  requireMenuPermission,
+} = require("../../middlewares/requireMenuPermission");
+const TeamController = require("./team.controller");
+
+const { applyApprovalWorkflow } = require("../../middlewares/approvalRouteWorkflow");
+
+// Settings → Request Approval: edits/deletes by users without this menu wait for approval.
+const approvalTeam = applyApprovalWorkflow({ modelKey: "team", entityLabel: "Team", requestOnly: true });
+
+router.post(
+  "/create",
+  auth(
+    ENUM_USER_ROLE.SUPER_ADMIN,
+    ENUM_USER_ROLE.ADMIN,
+    ENUM_USER_ROLE.ACCOUNTANT,
+    ENUM_USER_ROLE.HR,
+  ),
+  requireMenuPermission("department_designation"),
+  TeamController.insertIntoDB,
+);
+router.get(
+  "/",
+  auth(
+    ENUM_USER_ROLE.SUPER_ADMIN,
+    ENUM_USER_ROLE.ADMIN,
+    ENUM_USER_ROLE.ACCOUNTANT,
+    ENUM_USER_ROLE.HR,
+  ),
+  requireMenuPermission("department_designation"),
+  TeamController.getAllFromDB,
+);
+router.get(
+  "/all",
+  auth(
+    ENUM_USER_ROLE.SUPER_ADMIN,
+    ENUM_USER_ROLE.ADMIN,
+    ENUM_USER_ROLE.ACCOUNTANT,
+    ENUM_USER_ROLE.HR,
+  ),
+  requireMenuPermission("department_designation"),
+  TeamController.getAllFromDBWithoutQuery,
+);
+router.get(
+  "/:id",
+  auth(
+    ENUM_USER_ROLE.SUPER_ADMIN,
+    ENUM_USER_ROLE.ADMIN,
+    ENUM_USER_ROLE.ACCOUNTANT,
+    ENUM_USER_ROLE.HR,
+  ),
+  requireMenuPermission("department_designation"),
+  TeamController.getDataById,
+);
+router.put(
+  "/:id",
+  auth(
+    ENUM_USER_ROLE.SUPER_ADMIN,
+    ENUM_USER_ROLE.ADMIN,
+    ENUM_USER_ROLE.ACCOUNTANT,
+    ENUM_USER_ROLE.HR,
+  ),
+  requireMenuPermission("department_designation"),
+  approvalTeam,
+  TeamController.updateOneFromDB,
+);
+router.delete(
+  "/:id",
+  auth(
+    ENUM_USER_ROLE.SUPER_ADMIN,
+    ENUM_USER_ROLE.ADMIN,
+    ENUM_USER_ROLE.ACCOUNTANT,
+    ENUM_USER_ROLE.HR,
+  ),
+  requireMenuPermission("department_designation"),
+  approvalTeam,
+  TeamController.deleteIdFromDB,
+);
+router.post(
+  "/:id/approve",
+  auth(
+    ENUM_USER_ROLE.SUPER_ADMIN,
+    ENUM_USER_ROLE.ADMIN,
+    ENUM_USER_ROLE.ACCOUNTANT,
+    ENUM_USER_ROLE.HR,
+  ),
+  requireMenuPermission("department_designation"),
+  TeamController.approveOneFromDB,
+);
+
+module.exports = router;

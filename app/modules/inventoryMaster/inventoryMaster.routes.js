@@ -1,0 +1,93 @@
+const { ENUM_USER_ROLE } = require("../../enums/user");
+const auth = require("../../middlewares/auth");
+const {
+  requireMenuPermission,
+} = require("../../middlewares/requireMenuPermission");
+const InventoryMasterController = require("./inventoryMaster.controller");
+const router = require("express").Router();
+
+const { applyApprovalWorkflow } = require("../../middlewares/approvalRouteWorkflow");
+
+// Settings → Request Approval: edits/deletes by users without this menu wait for approval.
+const approvalInventoryMaster = applyApprovalWorkflow({ modelKey: "inventoryMaster", entityLabel: "Stock Product", requestOnly: true });
+
+router.post(
+  "/create",
+  auth(
+    ENUM_USER_ROLE.SUPER_ADMIN,
+    ENUM_USER_ROLE.ADMIN,
+    ENUM_USER_ROLE.INVENTOR,
+  ),
+  requireMenuPermission("inventory"),
+  InventoryMasterController.insertIntoDB,
+);
+router.get(
+  "/",
+  auth(),
+  requireMenuPermission("inventory"),
+  InventoryMasterController.getAllFromDB,
+);
+router.get(
+  "/all",
+  auth(),
+  requireMenuPermission("inventory"),
+  InventoryMasterController.getAllFromDBWithoutQuery,
+);
+router.get(
+  "/low-stock",
+  auth(),
+  requireMenuPermission("inventory"),
+  InventoryMasterController.getLowStockProducts,
+);
+router.get(
+  "/audit/mismatches",
+  auth(ENUM_USER_ROLE.SUPER_ADMIN, ENUM_USER_ROLE.ADMIN),
+  requireMenuPermission("inventory"),
+  InventoryMasterController.getStockMismatchAudit,
+);
+router.post(
+  "/audit/fix/:productId",
+  auth(ENUM_USER_ROLE.SUPER_ADMIN, ENUM_USER_ROLE.ADMIN),
+  requireMenuPermission("inventory"),
+  InventoryMasterController.fixStockMismatch,
+);
+router.post(
+  "/audit/accept/:productId",
+  auth(ENUM_USER_ROLE.SUPER_ADMIN, ENUM_USER_ROLE.ADMIN),
+  requireMenuPermission("inventory"),
+  InventoryMasterController.acceptStockMismatch,
+);
+router.get(
+  "/:id",
+  auth(),
+  requireMenuPermission("inventory"),
+  InventoryMasterController.getDataById,
+);
+// Unit Purchase Price / Unit Sale Price edit — admin & superAdmin only.
+router.patch(
+  "/:id/price",
+  auth(ENUM_USER_ROLE.SUPER_ADMIN, ENUM_USER_ROLE.ADMIN),
+  requireMenuPermission("inventory"),
+  InventoryMasterController.updatePrice,
+);
+router.delete(
+  "/:id",
+  auth(ENUM_USER_ROLE.SUPER_ADMIN, ENUM_USER_ROLE.ADMIN),
+  requireMenuPermission("inventory"),
+  approvalInventoryMaster,
+  InventoryMasterController.deleteIdFromDB,
+);
+router.put(
+  "/:id",
+  auth(
+    ENUM_USER_ROLE.SUPER_ADMIN,
+    ENUM_USER_ROLE.ADMIN,
+    ENUM_USER_ROLE.INVENTOR,
+  ),
+  requireMenuPermission("inventory"),
+  approvalInventoryMaster,
+  InventoryMasterController.updateOneFromDB,
+);
+
+const InventoryMasterRoutes = router;
+module.exports = InventoryMasterRoutes;

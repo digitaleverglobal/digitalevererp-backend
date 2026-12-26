@@ -40,10 +40,21 @@ const getAllFromDBWithoutQuery = catchAsync(async (req, res) => {
   });
 });
 
+const updateUnitCost = catchAsync(async (req, res) => {
+  const result = await ManufactureStockService.updateUnitCostFromDB(req.params.id, req.body);
+  sendResponse(res, {
+    statusCode: 200,
+    success: true,
+    message: "Unit cost updated successfully!!",
+    data: result,
+  });
+});
+
 const ManufactureStockController = {
   getAllFromDB,
   getDataById,
   getAllFromDBWithoutQuery,
+  updateUnitCost,
 };
 
 module.exports = ManufactureStockController;

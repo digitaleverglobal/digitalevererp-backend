@@ -3,8 +3,15 @@ const paginationHelpers = require("../../../helpers/paginationHelper");
 const {
   isAverageCostLive,
   lastAverageByStockRow,
+  scheduleAverageRecompute,
 } = require("../../../shared/averageCostRunner");
 const db = require("../../../models");
+const ApiError = require("../../../error/ApiError");
+const {
+  businessDate,
+  POOLS,
+  stockQuantity,
+} = require("../../../shared/stockReportBalances");
 const {
   ManufactureStockSearchableFields,
 } = require("./manufactureStock.constants");
@@ -135,10 +142,62 @@ const getAllFromDBWithoutQuery = async () => {
   return attachLastUnitCost(data.map(toPlainStockRow));
 };
 
+// Unit Cost edit (admin/superAdmin): quantity stays, cost becomes quantity ×
+// the entered unit cost. Logged as a zero-quantity REVALUATION movement on this
+// Factory Stock row, so the average engine keeps the entered price as the new
+// average. A plain `cost` edit alone is overwritten by the recompute job,
+// which rebuilds the row's average from the ledger.
+const updateUnitCostFromDB = async (id, payload = {}) => {
+  const record = await ManufactureStock.findOne({ where: { Id: id } });
+  if (!record) throw new ApiError(404, "Factory stock not found");
+
+  const unitCost = Number(payload.unitCost);
+  if (
+    payload.unitCost === "" ||
+    payload.unitCost === null ||
+    !Number.isFinite(unitCost) ||
+    unitCost < 0
+  ) {
+    throw new ApiError(400, "Unit cost must be a non-negative number");
+  }
+  const average = Math.round(unitCost * 10000) / 10000;
+  const quantity = stockQuantity(toPlainStockRow(record), POOLS.FactoryStock);
+  const cost = Math.round(average * Math.max(quantity, 0) * 100) / 100;
+
+  await db.sequelize.transaction(async (transaction) => {
+    await record.update({ cost }, { transaction });
+    await db.stockMovement.create(
+      {
+        sourceType: "PriceRevaluation",
+        sourceId: record.Id,
+        operation: "REVALUATION",
+        stockType: "FactoryStock",
+        stockRowId: record.Id,
+        itemId: record.itemId,
+        manufacturerId: record.manufacturerId,
+        name: record.name,
+        direction: "NONE",
+        unit: record.unit,
+        date: businessDate(),
+        quantityChange: 0,
+        balanceBefore: quantity,
+        balanceAfter: quantity,
+        averageCostAfter: average,
+      },
+      { transaction },
+    );
+    transaction.afterCommit(() => scheduleAverageRecompute());
+  });
+
+  const [updated] = await attachLastUnitCost([toPlainStockRow(await record.reload())]);
+  return updated;
+};
+
 const ManufactureStockService = {
   getAllFromDB,
   getDataById,
   getAllFromDBWithoutQuery,
+  updateUnitCostFromDB,
 };
 
 module.exports = ManufactureStockService;

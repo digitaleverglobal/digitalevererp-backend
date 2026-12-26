@@ -32,12 +32,16 @@ const db = {
       if (query.attributes) {
         assert.equal(query.limit, undefined);
         assert.equal(query.offset, undefined);
-        return [rows.reduce((sum, row) => ({ totalDebit: sum.totalDebit + row.debit, totalCredit: sum.totalCredit + row.credit }), { totalDebit: 0, totalCredit: 0 })];
+        return [rows.reduce((sum, row) => ({
+          totalDebit: sum.totalDebit + row.debit,
+          totalCredit: sum.totalCredit + row.credit,
+          totalDiscount: sum.totalDiscount + (row.type === 'DISCOUNT' ? row.credit : 0),
+        }), { totalDebit: 0, totalCredit: 0, totalDiscount: 0 })];
       }
       return rows.slice(query.offset, query.offset + query.limit);
     },
   },
-  sequelize: { fn: () => {}, col: () => {} },
+  sequelize: { fn: () => {}, col: () => {}, literal: () => {} },
 };
 const sandbox = { module: { exports: {} }, require: name => name === '../../../models' ? db : require(require.resolve(name, { paths: [require('node:path').resolve('app/modules/manufacturer')] })) };
 vm.runInNewContext(fs.readFileSync('app/modules/manufacturer/manufacturer.service.js', 'utf8'), sandbox);
@@ -69,4 +73,17 @@ test('date, type and search filters scope both rows and totals', async () => {
   assert.equal(empty.meta.count, 0);
   assert.equal(empty.summary.paidAmount, 0);
   await assert.rejects(service.getTransactionHistory(1, { startDate: '2026-02-30' }), /valid YYYY-MM-DD/);
+});
+test('discount credits reduce the due but are not counted as paid', async () => {
+  const discount = { manufacturerId: 1, date: '2026-10-02', type: 'DISCOUNT', debit: 0, credit: 10 };
+  entries.push(discount);
+  try {
+    const result = await service.getTransactionHistory(1, { limit: 1 });
+    assert.equal(result.summary.totalCredit, 130);
+    assert.equal(result.summary.totalDiscount, 10);
+    assert.equal(result.summary.paidAmount, 120);
+    assert.equal(result.summary.totalAdvance, 30);
+  } finally {
+    entries.splice(entries.indexOf(discount), 1);
+  }
 });

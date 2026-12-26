@@ -1,3 +1,4 @@
+const { ENUM_USER_ROLE } = require("../../enums/user");
 const auth = require("../../middlewares/auth");
 const {
   requireMenuPermission,
@@ -22,6 +23,13 @@ router.get(
   auth(),
   requireMenuPermission("manufacture_stock"),
   ManufactureStockController.getDataById,
+);
+
+// Unit Cost edit — admin & superAdmin only (same rule as Item Stock).
+router.patch(
+  "/:id/unit-cost",
+  auth(ENUM_USER_ROLE.SUPER_ADMIN, ENUM_USER_ROLE.ADMIN),
+  ManufactureStockController.updateUnitCost,
 );
 
 const ManufactureStockRoutes = router;

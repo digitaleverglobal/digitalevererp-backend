@@ -1,6 +1,10 @@
 const { Op } = require("sequelize");
 const paginationHelpers = require("../../../helpers/paginationHelper");
 const db = require("../../../models");
+
+// Credit that is a supplier-style discount (non-cash), not money paid. Used
+// to keep "paid" totals apart from the discount that also reduces the due.
+const DISCOUNT_CREDIT_SQL = "CASE WHEN type = 'DISCOUNT' THEN credit ELSE 0 END";
 const { ManufacturerSearchableFields } = require("./manufacturer.constants");
 const ApiError = require("../../../error/ApiError");
 
@@ -48,6 +52,7 @@ const getManufacturerAmountMap = async (manufacturerIds = [], dateWhere = {}) =>
       "manufacturerId",
       [db.sequelize.fn("SUM", db.sequelize.col("debit")), "totalDebit"],
       [db.sequelize.fn("SUM", db.sequelize.col("credit")), "totalCredit"],
+      [db.sequelize.fn("SUM", db.sequelize.literal(DISCOUNT_CREDIT_SQL)), "totalDiscount"],
     ],
     group: ["manufacturerId"],
     raw: true,
@@ -57,6 +62,8 @@ const getManufacturerAmountMap = async (manufacturerIds = [], dateWhere = {}) =>
     transactionRows.map((row) => {
       const totalDebit = toNumber(row.totalDebit);
       const totalCredit = toNumber(row.totalCredit);
+      // Discount credits reduce the due but are not money paid.
+      const totalDiscount = toNumber(row.totalDiscount);
       const netBalance = totalCredit - totalDebit;
 
       return [
@@ -64,7 +71,8 @@ const getManufacturerAmountMap = async (manufacturerIds = [], dateWhere = {}) =>
         {
           totalDebit,
           totalCredit,
-          paidAmount: totalCredit,
+          totalDiscount,
+          paidAmount: totalCredit - totalDiscount,
           totalAdvance: Math.max(netBalance, 0),
           totalDue: Math.max(-netBalance, 0),
           unpaidAmount: Math.max(-netBalance, 0),
@@ -83,17 +91,26 @@ const attachUnpaidAmounts = async (rows = [], dateWhere = {}) => {
   return rows.map((row) => {
     const summary = amountMap.get(Number(row.Id)) || {};
     const paidAmount = summary.paidAmount || 0;
+    const totalDiscount = summary.totalDiscount || 0;
     const totalAdvance = summary.totalAdvance || 0;
     const totalDue = summary.totalDue || 0;
     const unpaidAmount = totalDue;
     if (typeof row.setDataValue === "function") {
       row.setDataValue("paidAmount", paidAmount);
+      row.setDataValue("totalDiscount", totalDiscount);
       row.setDataValue("totalAdvance", totalAdvance);
       row.setDataValue("totalDue", totalDue);
       row.setDataValue("unpaidAmount", unpaidAmount);
       return row;
     }
-    return { ...row, paidAmount, totalAdvance, totalDue, unpaidAmount };
+    return {
+      ...row,
+      paidAmount,
+      totalDiscount,
+      totalAdvance,
+      totalDue,
+      unpaidAmount,
+    };
   });
 };
 
@@ -219,6 +236,7 @@ const getTransactionHistory = async (id, options = {}) => {
       attributes: [
         [db.sequelize.fn("SUM", db.sequelize.col("debit")), "totalDebit"],
         [db.sequelize.fn("SUM", db.sequelize.col("credit")), "totalCredit"],
+        [db.sequelize.fn("SUM", db.sequelize.literal(DISCOUNT_CREDIT_SQL)), "totalDiscount"],
       ],
       raw: true,
     }),
@@ -227,6 +245,7 @@ const getTransactionHistory = async (id, options = {}) => {
   const summary = summaryRows?.[0] || {};
   const totalDebit = toNumber(summary.totalDebit);
   const totalCredit = toNumber(summary.totalCredit);
+  const totalDiscount = toNumber(summary.totalDiscount);
   const netBalance = totalCredit - totalDebit;
 
   return {
@@ -235,7 +254,8 @@ const getTransactionHistory = async (id, options = {}) => {
     summary: {
       totalDebit,
       totalCredit,
-      paidAmount: totalCredit,
+      totalDiscount,
+      paidAmount: totalCredit - totalDiscount,
       totalAdvance: Math.max(netBalance, 0),
       totalDue: Math.max(-netBalance, 0),
       unpaidAmount: Math.max(-netBalance, 0),

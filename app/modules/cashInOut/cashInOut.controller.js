@@ -301,8 +301,16 @@ const insertIntoDB = catchAsync(async (req, res) => {
     supplierId !== undefined &&
     supplierId !== null &&
     String(supplierId).trim() !== "";
-  if (discountNumber > 0 && !isSupplierCashOut) {
-    throw new ApiError(400, "Discount is only allowed on a supplier Cash Out");
+  const isManufacturerCashOut =
+    isCashOut &&
+    manufacturerId !== undefined &&
+    manufacturerId !== null &&
+    String(manufacturerId).trim() !== "";
+  if (discountNumber > 0 && !isSupplierCashOut && !isManufacturerCashOut) {
+    throw new ApiError(
+      400,
+      "Discount is only allowed on a supplier or manufacturer Cash Out",
+    );
   }
 
   // A supplier discount-only entry carries no cash (amount 0).
@@ -680,14 +688,22 @@ const updateOneFromDB = catchAsync(async (req, res) => {
     supplierId !== undefined &&
     supplierId !== null &&
     String(supplierId).trim() !== "";
-  // Discount only lives on supplier Cash Out entries; clearing the supplier
-  // clears the discount too.
+  const hasManufacturer =
+    manufacturerId !== undefined &&
+    manufacturerId !== null &&
+    String(manufacturerId).trim() !== "";
+  // Discount only lives on supplier / manufacturer Cash Out entries; clearing
+  // the party (both supplier and manufacturer are empty) clears it too.
+  const partyCleared =
+    !hasSupplier &&
+    !hasManufacturer &&
+    (supplierId !== undefined || manufacturerId !== undefined);
   const finalDiscount =
     paymentStatus !== undefined &&
     paymentStatus !== "CashOut" &&
     paymentStatus !== "Discount"
       ? 0
-      : supplierId !== undefined && !hasSupplier
+      : partyCleared
         ? 0
         : discountNumber;
 

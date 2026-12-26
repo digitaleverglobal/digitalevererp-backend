@@ -588,21 +588,42 @@ const insertIntoDB = async (data) => {
     }
 
     if (hasManufacturerId) {
-      await ManufacturerTransaction.create(
-        {
-          manufacturerId,
-          manufacturerName: manufacturer.name,
-          mixerId: null,
-          cashInOutId: result.Id,
-          type: "PAYMENT",
-          description: "Manufacturer payment (Book)",
-          debit: 0,
-          credit: amount,
-          date: date || normalizedDate,
-          note: note || "",
-        },
-        { transaction: t },
-      );
+      // Cash part → "PAYMENT" row; discount part (non-cash) → "DISCOUNT" row.
+      // Both are credits that reduce the wage owed; only PAYMENT counts as paid.
+      if (Number(amount || 0) > 0) {
+        await ManufacturerTransaction.create(
+          {
+            manufacturerId,
+            manufacturerName: manufacturer.name,
+            mixerId: null,
+            cashInOutId: result.Id,
+            type: "PAYMENT",
+            description: "Manufacturer payment (Book)",
+            debit: 0,
+            credit: amount,
+            date: date || normalizedDate,
+            note: note || "",
+          },
+          { transaction: t },
+        );
+      }
+      if (Number(data.discountAmount || 0) > 0) {
+        await ManufacturerTransaction.create(
+          {
+            manufacturerId,
+            manufacturerName: manufacturer.name,
+            mixerId: null,
+            cashInOutId: result.Id,
+            type: "DISCOUNT",
+            description: "Manufacturer discount (Book)",
+            debit: 0,
+            credit: data.discountAmount,
+            date: date || normalizedDate,
+            note: note || "",
+          },
+          { transaction: t },
+        );
+      }
     }
 
     if (hasPackagingManufacturerId) {
@@ -1581,54 +1602,62 @@ const updateOneFromDB = async (id, payload) => {
     // Manufacturer / Packaging Manufacturer — keep one transaction row per
     // cash entry (upsert by cashInOutId), same pattern as Dollar Supplier /
     // Lender above.
-    const existingManufacturerTransaction = await ManufacturerTransaction.findOne(
-      {
-        where: { cashInOutId: id },
+    // Manufacturer — "PAYMENT" (cash) and "DISCOUNT" (non-cash) each keep one
+    // row per cash entry (upsert by cashInOutId + type), so editing the Book
+    // entry updates them instead of piling up duplicates.
+    const manufacturerForSync = hasManufacturerId
+      ? await Manufacturer.findByPk(manufacturerId, { transaction: t })
+      : null;
+    if (hasManufacturerId && !manufacturerForSync)
+      throw new ApiError(404, "Manufacturer not found");
+    const upsertManufacturerRow = async (type, rowCredit, description) => {
+      const existingRow = await ManufacturerTransaction.findOne({
+        where: { cashInOutId: id, type },
+        order: [
+          ["deletedAt", "ASC"],
+          ["Id", "ASC"],
+        ],
         transaction: t,
         paranoid: false,
-      },
-    );
-
-    if (hasManufacturerId) {
-      const manufacturer = await Manufacturer.findByPk(manufacturerId, {
-        transaction: t,
       });
-      if (!manufacturer) throw new ApiError(404, "Manufacturer not found");
-
-      const manufacturerTransactionData = {
-        manufacturerId,
-        manufacturerName: manufacturer.name,
-        mixerId: null,
-        cashInOutId: id,
-        type: "PAYMENT",
-        description: "Manufacturer payment (Book)",
-        debit: 0,
-        date,
-        note: note || "",
-        ...(amount !== undefined && amount !== null && String(amount) !== ""
-          ? { credit: amount }
-          : {}),
-      };
-
-      if (existingManufacturerTransaction) {
-        if (
-          existingManufacturerTransaction.deletedAt &&
-          typeof existingManufacturerTransaction.restore === "function"
-        ) {
-          await existingManufacturerTransaction.restore({ transaction: t });
+      if (hasManufacturerId && Number(rowCredit || 0) > 0) {
+        const rowData = {
+          manufacturerId,
+          manufacturerName: manufacturerForSync.name,
+          mixerId: null,
+          cashInOutId: id,
+          type,
+          description,
+          debit: 0,
+          credit: rowCredit,
+          date,
+          note: note || "",
+        };
+        if (existingRow) {
+          if (
+            existingRow.deletedAt &&
+            typeof existingRow.restore === "function"
+          ) {
+            await existingRow.restore({ transaction: t });
+          }
+          await existingRow.update(rowData, { transaction: t });
+        } else {
+          await ManufacturerTransaction.create(rowData, { transaction: t });
         }
-        await existingManufacturerTransaction.update(
-          manufacturerTransactionData,
-          { transaction: t },
-        );
-      } else {
-        await ManufacturerTransaction.create(manufacturerTransactionData, {
-          transaction: t,
-        });
+      } else if (existingRow && !existingRow.deletedAt) {
+        await existingRow.destroy({ transaction: t });
       }
-    } else if (existingManufacturerTransaction) {
-      await existingManufacturerTransaction.destroy({ transaction: t });
-    }
+    };
+    await upsertManufacturerRow(
+      "PAYMENT",
+      savedEntry?.amount,
+      "Manufacturer payment (Book)",
+    );
+    await upsertManufacturerRow(
+      "DISCOUNT",
+      savedEntry?.discountAmount,
+      "Manufacturer discount (Book)",
+    );
 
     const existingPackagingManufacturerTransaction =
       await PackagingManufacturerTransaction.findOne({
@@ -1854,16 +1883,19 @@ const getPartyBalance = async (id) => {
       attributes: [
         [db.Sequelize.fn("SUM", db.Sequelize.col("debit")), "totalDebit"],
         [db.Sequelize.fn("SUM", db.Sequelize.col("credit")), "totalCredit"],
+        [db.Sequelize.fn("SUM", db.Sequelize.literal("CASE WHEN type = 'DISCOUNT' THEN credit ELSE 0 END")), "totalDiscount"],
       ],
       raw: true,
     });
-    const totalPaid = Number(sum?.totalCredit || 0);
+    const discount = Number(sum?.totalDiscount || 0);
+    // Discount credits reduce the due but are not money paid.
+    const totalPaid = Number(sum?.totalCredit || 0) - discount;
     // Same rule as manufacturer.service getManufacturerAmountMap: credit − debit.
-    const netBalance = totalPaid - Number(sum?.totalDebit || 0);
+    const netBalance = Number(sum?.totalCredit || 0) - Number(sum?.totalDebit || 0);
     return {
       partyType: "Manufacturer",
       totalPaid,
-      discount: 0,
+      discount,
       totalDue: Math.max(-netBalance, 0),
       totalAdvance: Math.max(netBalance, 0),
     };

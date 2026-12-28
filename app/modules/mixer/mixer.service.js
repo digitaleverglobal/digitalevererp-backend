@@ -1083,6 +1083,109 @@ const removeMixerOutputFromInventory = async (
   await productFifo.unwindForRow({ transaction, productId, quantity, variants });
 };
 
+// Same output product, same variant mode: only the difference between the old
+// and new output quantity should touch InventoryMaster. Removing the whole old
+// output first can drive stock below zero even when the final stock is valid
+// (e.g. 500 → 1200 with 300 left: remove 500 fails, but +700 is fine).
+const diffMixerOutputQuantities = ({
+  previousCombo,
+  previousVariants,
+  nextCombo,
+  nextVariants,
+}) => {
+  const prev = normalizeOutputVariants(previousVariants);
+  const next = normalizeOutputVariants(nextVariants);
+
+  if (!prev.length && !next.length) {
+    const diff = toNumber(nextCombo) - toNumber(previousCombo);
+    return {
+      add: diff > 0 ? { combo: diff, variants: [] } : null,
+      remove: diff < 0 ? { combo: -diff, variants: [] } : null,
+    };
+  }
+
+  const prevByKey = new Map(
+    prev.map((variant) => [`${variant.size}__${variant.color}`, variant]),
+  );
+  const nextByKey = new Map(
+    next.map((variant) => [`${variant.size}__${variant.color}`, variant]),
+  );
+  const keys = new Set([...prevByKey.keys(), ...nextByKey.keys()]);
+  const addVariants = [];
+  const removeVariants = [];
+
+  for (const key of keys) {
+    const prevVariant = prevByKey.get(key);
+    const nextVariant = nextByKey.get(key);
+    const diff =
+      toNumber(nextVariant?.quantity) - toNumber(prevVariant?.quantity);
+    if (diff > 0) addVariants.push({ ...nextVariant, quantity: diff });
+    if (diff < 0) removeVariants.push({ ...prevVariant, quantity: -diff });
+  }
+
+  return {
+    add: addVariants.length
+      ? { combo: 0, variants: addVariants }
+      : null,
+    remove: removeVariants.length
+      ? { combo: 0, variants: removeVariants }
+      : null,
+  };
+};
+
+const applyMixerOutputQuantityDelta = async ({
+  productData,
+  previousContext,
+  nextCombo,
+  nextVariants,
+  purchasePrice,
+  salePrice,
+  transaction,
+  sourceId,
+}) => {
+  const productId = Number(productData?.Id || 0);
+  const diff = diffMixerOutputQuantities({
+    previousCombo: previousContext.combo,
+    previousVariants: previousContext.variants,
+    nextCombo,
+    nextVariants,
+  });
+
+  if (diff.remove) {
+    await removeMixerOutputFromInventory(
+      {
+        productId,
+        combo: diff.remove.combo,
+        variants: diff.remove.variants,
+      },
+      transaction,
+      {
+        sourceType: "Mixer",
+        sourceId,
+        operation: "UPDATE_REVERSE",
+        stockType: "ProductStock",
+      },
+    );
+  }
+
+  if (diff.add) {
+    await addMixerOutputToInventory(
+      productData,
+      diff.add.combo,
+      diff.add.variants,
+      purchasePrice,
+      salePrice,
+      transaction,
+      {
+        sourceType: "Mixer",
+        sourceId,
+        operation: "UPDATE_APPLY",
+        stockType: "ProductStock",
+      },
+    );
+  }
+};
+
 const reconcileItemMasterStock = async (
   previousMixItems,
   nextMixItems,
@@ -1858,6 +1961,23 @@ const updateOneFromDB = async (id, payload) => {
         nextOutputPrices.sale_price,
         t,
       );
+    } else if (
+      Number(previousContext.productId) === Number(nextProductId) &&
+      normalizeOutputVariants(previousContext.variants).length > 0 ===
+        normalizeOutputVariants(nextVariants).length > 0
+    ) {
+      // Same output product and same variant mode: move stock by the
+      // difference only, so an increase never tries to remove the old output first.
+      await applyMixerOutputQuantityDelta({
+        productData: nextProductData,
+        previousContext,
+        nextCombo,
+        nextVariants,
+        purchasePrice: nextOutputPrices.purchase_price,
+        salePrice: nextOutputPrices.sale_price,
+        transaction: t,
+        sourceId: lockedMixer.Id,
+      });
     } else {
       await removeMixerOutputFromInventory(previousContext, t, {
         sourceType: "Mixer",

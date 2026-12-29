@@ -72,6 +72,31 @@ const uploadSingle = multer({
   fileFilter,
 }).single("image");
 
+// Logo & favicon: browsers need .ico (and png) favicons, so this set is wider
+// than ALLOWED_* above. SVG is deliberately excluded (script risk when served
+// from the API origin).
+const BRAND_MIME_TYPES = new Set([
+  ...ALLOWED_MIME_TYPES,
+  "image/x-icon",
+  "image/vnd.microsoft.icon",
+]);
+const BRAND_EXTENSIONS = new Set([...ALLOWED_EXTENSIONS, ".ico"]);
+
+const brandAssetFileFilter = (req, file, cb) => {
+  const ext = path.extname(file.originalname).toLowerCase();
+  if (BRAND_MIME_TYPES.has(file.mimetype) && BRAND_EXTENSIONS.has(ext)) {
+    cb(null, true);
+  } else {
+    cb(new ApiError(400, "Invalid file format. Allowed: jpeg, jpg, png, webp, ico"));
+  }
+};
+
+const uploadBrandAsset = multer({
+  storage,
+  limits: { fileSize: MAX_UPLOAD_SIZE_BYTES },
+  fileFilter: brandAssetFileFilter,
+}).single("file");
+
 const uploadUserDocuments = multer({
   storage,
   limits: { fileSize: MAX_UPLOAD_SIZE_BYTES },
@@ -93,6 +118,7 @@ const uploadMultiple = multer({
 module.exports = {
   MAX_UPLOAD_SIZE_MB,
   uploadFile,
+  uploadBrandAsset,
   uploadPdf,
   uploadSingle,
   uploadUserDocuments,

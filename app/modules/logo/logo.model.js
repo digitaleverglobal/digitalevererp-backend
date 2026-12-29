@@ -15,6 +15,12 @@ module.exports = (sequelize, DataTypes) => {
         type: DataTypes.STRING,
         allowNull: true,
       },
+      // "logo" = header/PDF brand image, "favicon" = browser tab icon.
+      type: {
+        type: DataTypes.STRING(16),
+        allowNull: false,
+        defaultValue: "logo",
+      },
       date: {
         type: DataTypes.DATEONLY,
         allowNull: true,

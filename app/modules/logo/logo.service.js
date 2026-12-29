@@ -1,20 +1,28 @@
 const db = require("../../../models");
 const Logo = db.logo;
 
-const insertIntoDB = async (data) => {
-  const result = await Logo.create(data);
-  return result;
-};
+// Brand asset types stored in the Logo table.
+const LOGO_TYPES = ["logo", "favicon"];
 
-const getAllFromDB = async () => {
-  const result = await Logo.findOne({
-    where: {}, // দরকার হলে শর্ত দিন
+const getLatestByType = async (type) =>
+  Logo.findOne({
+    where: { type },
     paranoid: true, // soft deleted বাদ
     order: [["createdAt", "DESC"]], // latest
   });
 
+// Creating a new asset of a type replaces the active one of that type:
+// the previous row is soft-deleted (its file stays on disk as history).
+const insertIntoDB = async (data) => {
+  const result = await Logo.create(data);
+  await Logo.destroy({
+    where: { type: result.type, Id: { [db.Sequelize.Op.ne]: result.Id } },
+  });
   return result;
 };
+
+// Header / PDF logo (type = "logo").
+const getAllFromDB = async () => getLatestByType("logo");
 
 const getDataById = async (id) => {
   const result = await Logo.findOne({
@@ -55,13 +63,28 @@ const getAllFromDBWithoutQuery = async () => {
   return result;
 };
 
+// Public (no login): the browser tab needs the favicon before sign-in.
+const getPublicBrand = async () => {
+  const [logo, favicon] = await Promise.all([
+    getLatestByType("logo"),
+    getLatestByType("favicon"),
+  ]);
+  return {
+    logo: logo?.file || null,
+    favicon: favicon?.file || null,
+    faviconVersion: favicon ? new Date(favicon.updatedAt).getTime() : null,
+  };
+};
+
 const LogoService = {
+  LOGO_TYPES,
   getAllFromDB,
   insertIntoDB,
   deleteIdFromDB,
   updateOneFromDB,
   getDataById,
   getAllFromDBWithoutQuery,
+  getPublicBrand,
 };
 
 module.exports = LogoService;

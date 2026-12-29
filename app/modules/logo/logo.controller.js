@@ -1,11 +1,20 @@
 const { getUploadedFilePath } = require("../../config/uploads");
 const catchAsync = require("../../../shared/catchAsync");
 const sendResponse = require("../../../shared/sendResponse");
+const ApiError = require("../../../error/ApiError");
 const LogoService = require("./logo.service");
 
 const insertIntoDB = catchAsync(async (req, res) => {
+  const type = req.body?.type || "logo";
+  if (!LogoService.LOGO_TYPES.includes(type)) {
+    throw new ApiError(400, "Type must be 'logo' or 'favicon'");
+  }
+  if (req.file === undefined) {
+    throw new ApiError(400, "Please select a file!");
+  }
   const data = {
-    file: req.file === undefined ? undefined : getUploadedFilePath(req.file),
+    type,
+    file: getUploadedFilePath(req.file),
   };
 
   const result = await LogoService.insertIntoDB(data);
@@ -24,6 +33,17 @@ const getAllFromDB = catchAsync(async (req, res) => {
     statusCode: 200,
     success: true,
     message: "Logo data fetched!!",
+    data: result,
+  });
+});
+
+// Public: logo + favicon paths for the app shell (no login, no menu check).
+const getPublicBrand = catchAsync(async (req, res) => {
+  const result = await LogoService.getPublicBrand();
+  sendResponse(res, {
+    statusCode: 200,
+    success: true,
+    message: "Brand assets fetched!!",
     data: result,
   });
 });
@@ -79,6 +99,7 @@ const LogoController = {
   updateOneFromDB,
   deleteIdFromDB,
   getAllFromDBWithoutQuery,
+  getPublicBrand,
 };
 
 module.exports = LogoController;

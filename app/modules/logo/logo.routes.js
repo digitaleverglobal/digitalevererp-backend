@@ -1,7 +1,7 @@
 const { ENUM_USER_ROLE } = require("../../enums/user");
 const auth = require("../../middlewares/auth");
 const { requireMenuPermission } = require("../../middlewares/requireMenuPermission");
-const { uploadSingle, uploadFile } = require("../../middlewares/upload");
+const { uploadBrandAsset } = require("../../middlewares/upload");
 const LogoController = require("./logo.controller");
 const router = require("express").Router();
 
@@ -10,9 +10,12 @@ const { applyApprovalWorkflow } = require("../../middlewares/approvalRouteWorkfl
 // Settings → Request Approval: edits/deletes by users without this menu wait for approval.
 const approvalLogo = applyApprovalWorkflow({ modelKey: "logo", entityLabel: "Logo", requestOnly: true });
 
+// Public brand assets (logo + favicon paths) — must stay before "/:id".
+router.get("/public", LogoController.getPublicBrand);
+
 router.post(
   "/create",
-  uploadFile,
+  uploadBrandAsset,
   auth(ENUM_USER_ROLE.SUPER_ADMIN, ENUM_USER_ROLE.ADMIN),
   requireMenuPermission("logo"),
   LogoController.insertIntoDB,
@@ -29,7 +32,7 @@ router.delete(
 );
 router.put(
   "/:id",
-  uploadFile,
+  uploadBrandAsset,
   auth(ENUM_USER_ROLE.SUPER_ADMIN, ENUM_USER_ROLE.ADMIN),
   requireMenuPermission("logo"),
   approvalLogo,

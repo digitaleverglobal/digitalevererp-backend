@@ -1998,6 +1998,21 @@ const ensureProfitLossItemsColumn = async () => {
   }
 };
 
+// Logo table holds both the header logo and the browser favicon (type column).
+// Rows created before the column existed are logos.
+const ensureLogoTypeColumn = async () => {
+  const queryInterface = db.sequelize.getQueryInterface();
+  const tableName = db.logo.getTableName();
+  const definition = await queryInterface.describeTable(tableName);
+  if (!definition.type) {
+    await queryInterface.addColumn(tableName, "type", {
+      type: DataTypes.STRING(16),
+      allowNull: false,
+      defaultValue: "logo",
+    });
+  }
+};
+
 // ProfitLossTemplates later also keeps the daily invoice recipients.
 const ensureProfitLossTemplateColumns = async () => {
   const queryInterface = db.sequelize.getQueryInterface();
@@ -5056,6 +5071,7 @@ prepareAttendanceUserKey()
     await seedMarketingPlatforms();
     await linkDollarSupplierDuesToMarketingExpenses();
     await ensureHolidayRangeColumns();
+    await ensureLogoTypeColumn();
     await ensureAttendanceColumns();
     await migrateLegacyDevicePunches();
     await ensurePerformanceTrackerEntryColumns();

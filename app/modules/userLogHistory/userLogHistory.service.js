@@ -45,6 +45,17 @@ const parseJsonField = (value) => {
   }
 };
 
+// Plain object with the JSON columns parsed, so later steps can read them.
+const normalizeLogRow = (row) => {
+  const plain = row.toJSON ? row.toJSON() : { ...row };
+  return {
+    ...plain,
+    requestParams: parseJsonField(plain.requestParams),
+    requestBody: parseJsonField(plain.requestBody),
+    metadata: parseJsonField(plain.metadata),
+  };
+};
+
 // Older employee updates were logged before before/after values were stored.
 // For those, the change is rebuilt from the previous successful update of the
 // same employee (its saved request body). Nothing is written to the database.
@@ -281,7 +292,9 @@ const getAllFromDB = async (filters, options) => {
 
   const count = await UserLogHistory.count({ where });
   const data = await addChangeNames(
-    withCreatedValues(await withDerivedEmployeeChanges(result)),
+    withCreatedValues(
+      await withDerivedEmployeeChanges(result.map(normalizeLogRow)),
+    ),
   );
 
   return {

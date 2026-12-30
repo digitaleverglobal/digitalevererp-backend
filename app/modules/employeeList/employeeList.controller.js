@@ -55,7 +55,15 @@ const getMyProfile = catchAsync(async (req, res) => {
 
 const updateOneFromDB = catchAsync(async (req, res) => {
   const { id } = req.params;
-  const result = await EmployeeListService.updateOneFromDB(id, req.body, req.user);
+  const trace = {};
+  const result = await EmployeeListService.updateOneFromDB(
+    id,
+    req.body,
+    req.user,
+    trace,
+  );
+  // Read by the user log middleware to store before/after values.
+  res.locals.logChanges = trace.changes;
   sendResponse(res, {
     statusCode: 200,
     success: true,

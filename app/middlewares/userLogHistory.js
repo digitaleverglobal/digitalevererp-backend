@@ -14,6 +14,7 @@ const userLogHistory = (req, res, next) => {
       responseMessage: res.locals?.responseMessage || null,
       metadata: {
         durationMs: Date.now() - startedAt,
+        ...(res.locals?.logChanges ? { changes: res.locals.logChanges } : {}),
       },
     });
   });

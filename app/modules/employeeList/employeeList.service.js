@@ -342,10 +342,41 @@ const deleteIdFromDB = async (id, user, note) => {
   };
 };
 
-const updateOneFromDB = async (id, payload, user) => {
+// Compare a stored value with an incoming one, ignoring "" vs null and
+// "10000.00" vs 10000 style differences, so only real changes are recorded.
+const toComparable = (value) => {
+  if (value === undefined || value === null || value === "") return "";
+  if (value instanceof Date) return value.toISOString().slice(0, 10);
+  const text = String(value).trim();
+  const asNumber = Number(text);
+  return text !== "" && Number.isFinite(asNumber) ? asNumber : text;
+};
+
+// Returns { field: { from, to } } for every field the update actually changes.
+const diffEmployeeChanges = (before = {}, data = {}) => {
+  const changes = {};
+
+  Object.keys(data).forEach((field) => {
+    if (data[field] === undefined) return;
+    if (field === "updatedAt" || field === "createdAt") return;
+
+    const from = toComparable(before[field]);
+    const to = toComparable(data[field]);
+    if (from === to) return;
+
+    changes[field] = {
+      from: before[field] ?? null,
+      to: data[field] ?? null,
+    };
+  });
+
+  return changes;
+};
+
+const updateOneFromDB = async (id, payload, user, trace = {}) => {
   const existing = await EmployeeList.findOne({
     where: { Id: id },
-    attributes: ["Id", "status"],
+    raw: true,
   });
 
   if (!existing) {
@@ -367,6 +398,8 @@ const updateOneFromDB = async (id, payload, user) => {
   if (payload.userId === undefined) delete data.userId;
 
   await ensureLinkedUserExists(data.userId);
+
+  trace.changes = diffEmployeeChanges(existing, data);
 
   await EmployeeList.update(data, {
     where: { Id: id },

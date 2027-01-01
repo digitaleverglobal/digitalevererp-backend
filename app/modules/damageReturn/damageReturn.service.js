@@ -14,6 +14,7 @@ const {
 const DamageProduct = db.damageProduct;
 const DamageStock = db.damageStock;
 const Supplier = db.supplier;
+const SupplierHistory = db.supplierHistory;
 const Warehouse = db.warehouse;
 
 const findDamageStockByProductId = async (productId, transaction) =>
@@ -124,6 +125,22 @@ const insertIntoDB = async (data) => {
       date,
     });
     await tracker.touch("DamageStock", dStock);
+
+    // Goods sent back reduce the supplier's due by their purchase cost (same
+    // value as the return's Amount); beyond the due it becomes an advance.
+    const supplierCredit = Math.round(returnPurchase);
+    if (Number(supplierId) && supplierCredit > 0) {
+      await SupplierHistory.create(
+        {
+          supplierId: Number(supplierId),
+          damageReturnId: result.Id,
+          amount: supplierCredit,
+          status: "Return",
+          date: date || new Date().toISOString().slice(0, 10),
+        },
+        { transaction: t },
+      );
+    }
 
     const nextDamageVariants = incomingVariants.length
       ? subtractVariants(dStock.variants, incomingVariants)
@@ -247,6 +264,11 @@ const deleteIdFromDB = async (id) => {
 
     await tracker.flush();
 
+    // The goods are back with us, so the supplier's due comes back too.
+    await SupplierHistory.destroy({
+      where: { damageReturnId: ret.Id },
+      transaction: t,
+    });
     await DamageProduct.destroy({ where: { Id: id }, transaction: t });
     return { deleted: true };
   });

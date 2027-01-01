@@ -613,6 +613,7 @@ const PARTY_HISTORY_SOURCES = {
         row.cashInOutId && "Book",
         row.itemRequisitionId && "Item Requisition",
         row.purchaseReturnProductId && "Purchase Return",
+        row.damageReturnId && "Damage Return",
         row.manufactureId &&
           joinParts("Item Purchase", purchaseName.get(row.manufactureId)),
       ),

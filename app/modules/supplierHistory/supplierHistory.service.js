@@ -249,6 +249,14 @@ const getAllFromDB = async (filters, options) => {
         required: false,
         paranoid: false,
       },
+      // "Return" rows posted by Damage Return.
+      {
+        model: db.damageProduct,
+        as: "damageReturn",
+        attributes: ["Id", "name", "quantity"],
+        required: false,
+        paranoid: false,
+      },
       // "Return" rows posted by Purchase Return Product.
       {
         model: db.purchaseReturnProduct,

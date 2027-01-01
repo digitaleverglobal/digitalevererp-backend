@@ -1803,6 +1803,17 @@ db.supplierHistory.belongsTo(db.purchaseReturnProduct, {
   constraints: false,
 });
 
+db.damageProduct.hasOne(db.supplierHistory, {
+  foreignKey: "damageReturnId",
+  as: "supplierHistory",
+  constraints: false,
+});
+db.supplierHistory.belongsTo(db.damageProduct, {
+  foreignKey: "damageReturnId",
+  as: "damageReturn",
+  constraints: false,
+});
+
 db.itemRequisition.hasOne(db.supplierHistory, {
   foreignKey: "itemRequisitionId",
   as: "supplierHistory",
@@ -4697,6 +4708,14 @@ const ensureSupplierHistoryManufactureColumn = async () => {
     });
   }
 
+  // Damage Return rows (status "Return") link back to their return row.
+  if (!tableDefinition.damageReturnId) {
+    await queryInterface.addColumn(tableName, "damageReturnId", {
+      type: DataTypes.INTEGER(10),
+      allowNull: true,
+    });
+  }
+
   // Supplier discount rows (status "Discount") and purchase return rows
   // (status "Return") reduce due without a cash entry.
   if (!String(tableDefinition.status?.type || "").includes("'Return'")) {
@@ -5041,6 +5060,7 @@ prepareAttendanceUserKey()
       ensureSourcingManagerHistoryPaymentColumns,
       ensureProfitLossTemplateColumns,
       ensureSupplierContactColumns,
+      ensureSupplierHistoryManufactureColumn,
     ]) {
       try {
         await ensureColumns();
@@ -5062,7 +5082,6 @@ prepareAttendanceUserKey()
     }
     await ensureCashInOutRefNoColumn();
     await ensureBankAccountTypeColumn();
-    await ensureSupplierHistoryManufactureColumn();
     await ensureCourierBalanceColumns();
     await ensureManufacturerTransactionCashInOutColumns();
     await ensureDollarSupplierHistoryColumns();

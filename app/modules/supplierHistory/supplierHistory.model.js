@@ -47,9 +47,16 @@ module.exports = (sequelize, DataTypes) => {
         type: DataTypes.INTEGER(10),
         allowNull: true,
       },
+      // Links this row back to the Damage Return (DamageProducts row) that
+      // created it (status "Return"), so deleting the return removes it.
+      damageReturnId: {
+        type: DataTypes.INTEGER(10),
+        allowNull: true,
+      },
       // "Discount" = supplier waived part of the due: reduces due like a
       // payment but no cash moves, so no Book entry is created for it.
-      // "Return" = goods sent back to the supplier (Purchase Return): also
+      // "Return" = goods sent back to the supplier (Purchase Return
+      // or Damage Return): also
       // reduces due without cash; beyond the due it becomes an advance.
       status: {
         type: DataTypes.ENUM("Paid", "Unpaid", "Discount", "Return"),

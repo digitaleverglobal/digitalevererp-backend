@@ -34,15 +34,6 @@ const InventoryMaster = db.inventoryMaster;
 const Product = db.product;
 const SupplierHistory = db.supplierHistory;
 
-// Manually entered return value (৳). Whole taka, like SupplierHistory.amount.
-const parseReturnAmount = (value) => {
-  if (value === undefined || value === null || value === "") return 0;
-  const amount = Number(value);
-  if (!Number.isFinite(amount) || amount < 0) {
-    throw new ApiError(400, "Return amount must be 0 or more");
-  }
-  return Math.round(amount);
-};
 
 // One SupplierHistory "Return" row per Purchase Return row: it reduces the
 // supplier's due (and becomes advance once nothing is due). Replaces any
@@ -108,6 +99,20 @@ const summarizeReturnItems = (items = []) => ({
   ),
 });
 
+// Supplier credit of a return = quantity × the product's unit cost. The unit
+// cost never includes packaging, so it is computed here and not typed in.
+const returnCreditAmount = (pricedVariants, inventory, returnQty) => {
+  const rows = Array.isArray(pricedVariants) ? pricedVariants : [];
+  const total = rows.length
+    ? rows.reduce(
+        (sum, row) =>
+          sum + Number(row.quantity || 0) * Number(row.purchase_price || 0),
+        0,
+      )
+    : Number(returnQty || 0) * Number(inventory?.purchase_price || 0);
+  return Math.round(total);
+};
+
 const enrichVariantsWithInventoryPrices = (variants = [], inventory = {}) => {
   const sourceVariants = parseVariants(inventory.variants);
 
@@ -167,7 +172,6 @@ const findInventoryByRequestReference = async (receivedId, transaction) => {
 
 const normalizeReturnItem = async (item, transaction, date = null) => {
   const returnQty = Number(item.quantity || 0);
-  const returnAmount = parseReturnAmount(item.amount);
   const receivedId = Number(item.receivedId || item.productId);
   const incomingVariants = parseVariants(item.variants);
 
@@ -205,6 +209,7 @@ const normalizeReturnItem = async (item, transaction, date = null) => {
     incomingVariants,
     inventory,
   );
+  const returnAmount = returnCreditAmount(pricedIncomingVariants, inventory, returnQty);
 
   const finalVariants = pricedIncomingVariants.length
     ? subtractVariants(inventory.variants, pricedIncomingVariants)
@@ -321,11 +326,9 @@ const insertIntoDB = async (data) => {
     userId,
     supplierId,
     warehouseId,
-    amount,
   } = data;
 
   const returnQty = Number(quantity);
-  const returnAmount = parseReturnAmount(amount);
   const rid = Number(receivedId);
   const incomingVariants = parseVariants(variants);
 
@@ -367,6 +370,7 @@ const insertIntoDB = async (data) => {
       incomingVariants,
       inventory,
     );
+    const returnAmount = returnCreditAmount(pricedIncomingVariants, inventory, returnQty);
 
     const result = await PurchaseReturnProduct.create(
       {
@@ -1105,15 +1109,11 @@ const updateOneFromDB = async (id, payload) => {
     supplierId,
     warehouseId,
     actorRole,
-    amount,
   } = payload;
 
   const todayStr = new Date().toISOString().slice(0, 10);
   const inputDateStr = String(date || "").slice(0, 10);
   const incomingVariants = parseVariants(variants);
-  // Not sent (e.g. status-only edit) → keep the stored amount.
-  const nextAmount =
-    amount === undefined ? undefined : parseReturnAmount(amount);
   const nextQty = Number(quantity || 0);
 
   return db.sequelize.transaction(async (t) => {
@@ -1245,6 +1245,7 @@ const updateOneFromDB = async (id, payload) => {
       incomingVariants,
       targetInv,
     );
+    const nextAmount = returnCreditAmount(pricedIncomingVariants, targetInv, nextQty);
 
     const updatedVariants = pricedIncomingVariants.length
       ? subtractVariants(targetInv.variants, pricedIncomingVariants)
@@ -1262,7 +1263,7 @@ const updateOneFromDB = async (id, payload) => {
       note: finalStatus === "Approved" ? null : newNote || null,
       status: finalStatus,
       date: inputDateStr || undefined,
-      ...(nextAmount === undefined ? {} : { amount: nextAmount }),
+      amount: nextAmount,
     };
 
     const targetBalanceBefore = Number(targetInv.quantity || 0);
@@ -1297,7 +1298,7 @@ const updateOneFromDB = async (id, payload) => {
     await syncSupplierReturnRow({
       returnId: Number(id),
       supplierId: supplierId === undefined ? existing.supplierId : supplierId,
-      amount: nextAmount === undefined ? existing.amount : nextAmount,
+      amount: nextAmount,
       date: inputDateStr || existing.date,
       transaction: t,
     });

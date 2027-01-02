@@ -30,6 +30,7 @@ const MENU_PERMISSIONS = {
   ITEM_STOCK: "item_stock",
   ITEM_PURCHASE: "item_purchase",
   ITEM_REQUISITION: "item_requisition",
+  PACKAGING_ITEM_REQUISITION: "packaging_item_requisition",
   MANUFACTURE_STOCK: "manufacture_stock",
   MANUFACTURE_MENU: "manufacture_menu",
   MANUFACTURER: "manufacturer",

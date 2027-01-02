@@ -15,8 +15,20 @@ const ItemMaster = db.itemMaster;
 const InventoryMaster = db.inventoryMaster;
 const Warehouse = db.warehouse;
 
-const { MIXER_ENTRY_TYPE, COMBO_PRODUCTION_ENTRY_TYPE, parseMixerNote } =
-  MixerService;
+const {
+  MIXER_ENTRY_TYPE,
+  COMBO_PRODUCTION_ENTRY_TYPE,
+  parseMixerNote,
+  STOCK_RULE_PACKAGING_STOCK,
+  LEGACY_STOCK_RULE,
+  packagingKeyOf,
+} = MixerService;
+
+// Name and unit of a recipe row. Packaging rows of the current rule are looked
+// up in Packaging Item Stock (keyed `p:<packagingItemId>`), old ones in Item
+// Stock (keyed by the ItemMaster id).
+const lookupKey = (rule, id) =>
+  rule === STOCK_RULE_PACKAGING_STOCK ? `p:${id}` : Number(id);
 
 const toNumber = (value) => {
   const num = Number(value || 0);
@@ -47,10 +59,16 @@ const resolveRowUnit = (rowUnit, stockUnit) => {
 
 const loadItemUnits = async (metas) => {
   const itemIds = new Set();
+  const packagingIds = new Set();
   for (const meta of metas) {
     meta.mixItems.forEach((item) => itemIds.add(Number(item.manufactureId)));
+    const rule = meta.stockRule === STOCK_RULE_PACKAGING_STOCK
+      ? STOCK_RULE_PACKAGING_STOCK
+      : LEGACY_STOCK_RULE;
     meta.packagingItems.forEach((item) =>
-      itemIds.add(Number(item.itemMasterId)),
+      rule === STOCK_RULE_PACKAGING_STOCK
+        ? packagingIds.add(Number(item.packagingItemId))
+        : itemIds.add(Number(item.itemMasterId)),
     );
   }
   const items = itemIds.size
@@ -60,17 +78,34 @@ const loadItemUnits = async (metas) => {
         paranoid: false,
       })
     : [];
-  return new Map(items.map((item) => [Number(item.Id), item]));
+  const map = new Map(items.map((item) => [Number(item.Id), item]));
+
+  if (packagingIds.size) {
+    const stocks = await db.packagingItemStock.findAll({
+      where: { packagingItemId: [...packagingIds] },
+      attributes: ["packagingItemId", "name", "unit"],
+      order: [["createdAt", "ASC"]],
+      paranoid: false,
+    });
+    for (const stock of stocks) {
+      const key = `p:${Number(stock.packagingItemId)}`;
+      if (!map.has(key)) map.set(key, { name: stock.name, unit: stock.unit });
+    }
+  }
+  return map;
 };
 
-const perComboRows = (rows, idKey, combo, items) =>
+const perComboRows = (rows, idKey, combo, items, rule) =>
   (rows || []).map((row) => ({
     [idKey]: Number(row[idKey]),
-    unit: resolveRowUnit(row.unit, items.get(Number(row[idKey]))?.unit),
+    unit: resolveRowUnit(
+      row.unit,
+      items.get(lookupKey(rule, row[idKey]))?.unit,
+    ),
     perCombo: roundQuantity(toNumber(row.unitValue) / combo),
   }));
 
-const scaleRows = (rows, idKey, combo, quantity, items) =>
+const scaleRows = (rows, idKey, combo, quantity, items, rule) =>
   (rows || []).map((row) => {
     const unitValue = roundQuantity(
       (toNumber(row.unitValue) / combo) * quantity,
@@ -81,7 +116,10 @@ const scaleRows = (rows, idKey, combo, quantity, items) =>
       unitValue,
       value: unitValue,
       quantity: 1,
-      unit: resolveRowUnit(row.unit, items.get(Number(row[idKey]))?.unit),
+      unit: resolveRowUnit(
+        row.unit,
+        items.get(lookupKey(rule, row[idKey]))?.unit,
+      ),
     };
   });
 
@@ -128,30 +166,39 @@ const getCombos = async () => {
   const productNames = new Map(
     products.map((product) => [Number(product.Id), product.name]),
   );
-  const withName = (row, idKey) => ({
+  const withName = (row, idKey, rule) => ({
     ...row,
-    name: items.get(row[idKey])?.name || `Item #${row[idKey]}`,
+    name:
+      items.get(lookupKey(rule, row[idKey]))?.name || `Item #${row[idKey]}`,
   });
 
   return templates
-    .map(({ row, meta, combo }) => ({
-      templateMixerId: row.Id,
-      productId: Number(row.productId),
-      name: productNames.get(Number(row.productId)) || row.name,
-      manufacturerId: meta.manufacturerId || row.manufacturerId || null,
-      manufacturerName: meta.manufacturerName || row.manufacturerName || null,
-      warehouseId: meta.warehouseId || null,
-      lastMixedOn: row.date,
-      mixItems: perComboRows(meta.mixItems, "manufactureId", combo, items).map(
-        (item) => withName(item, "manufactureId"),
-      ),
-      packagingItems: perComboRows(
-        meta.packagingItems,
-        "itemMasterId",
-        combo,
-        items,
-      ).map((item) => withName(item, "itemMasterId")),
-    }))
+    .map(({ row, meta, combo }) => {
+      const rule = meta.stockRule === STOCK_RULE_PACKAGING_STOCK
+        ? STOCK_RULE_PACKAGING_STOCK
+        : LEGACY_STOCK_RULE;
+      const packagingKey = packagingKeyOf(rule);
+      return {
+        templateMixerId: row.Id,
+        productId: Number(row.productId),
+        name: productNames.get(Number(row.productId)) || row.name,
+        manufacturerId: meta.manufacturerId || row.manufacturerId || null,
+        manufacturerName: meta.manufacturerName || row.manufacturerName || null,
+        warehouseId: meta.warehouseId || null,
+        lastMixedOn: row.date,
+        stockRule: rule,
+        mixItems: perComboRows(meta.mixItems, "manufactureId", combo, items, LEGACY_STOCK_RULE).map(
+          (item) => withName(item, "manufactureId", LEGACY_STOCK_RULE),
+        ),
+        packagingItems: perComboRows(
+          meta.packagingItems,
+          packagingKey,
+          combo,
+          items,
+          rule,
+        ).map((item) => withName(item, packagingKey, rule)),
+      };
+    })
     .sort((a, b) => a.name.localeCompare(b.name));
 };
 
@@ -198,13 +245,14 @@ const buildMixerPayload = async (
     productId,
     manufacturerId: meta.manufacturerId || row.manufacturerId || null,
     warehouseId,
-    mixItems: scaleRows(meta.mixItems, "manufactureId", combo, quantity, items),
+    mixItems: scaleRows(meta.mixItems, "manufactureId", combo, quantity, items, LEGACY_STOCK_RULE),
     packagingItems: scaleRows(
       meta.packagingItems,
-      "itemMasterId",
+      packagingKeyOf(meta.stockRule === STOCK_RULE_PACKAGING_STOCK ? STOCK_RULE_PACKAGING_STOCK : LEGACY_STOCK_RULE),
       combo,
       quantity,
       items,
+      meta.stockRule === STOCK_RULE_PACKAGING_STOCK ? STOCK_RULE_PACKAGING_STOCK : LEGACY_STOCK_RULE,
     ),
     date,
     note,

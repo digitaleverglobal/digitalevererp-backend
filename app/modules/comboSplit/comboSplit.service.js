@@ -50,6 +50,10 @@ const scaleComponents = (rows, idKey, kind, quantity, destinations, defaultDest)
 
 const buildComponents = (template, quantity, destinations) => {
   const defaultDest = template.manufacturerId ? FACTORY : ITEM;
+  const packagingRule =
+    template.stockRule === MixerService.STOCK_RULE_PACKAGING_STOCK
+      ? MixerService.STOCK_RULE_PACKAGING_STOCK
+      : MixerService.LEGACY_STOCK_RULE;
   const mixItems = scaleComponents(
     template.mixItems,
     "manufactureId",
@@ -69,9 +73,10 @@ const buildComponents = (template, quantity, destinations) => {
   }
   return {
     mixItems,
+    stockRule: packagingRule,
     packagingItems: scaleComponents(
       template.packagingItems,
-      "itemMasterId",
+      MixerService.packagingKeyOf(packagingRule),
       "pack",
       quantity,
       destinations,
@@ -191,7 +196,14 @@ const insertIntoDB = async (payload = {}) => {
       components.packagingItems,
       [],
       transaction,
-      { ...context, stockType: "ItemStock" },
+      {
+        ...context,
+        stockType:
+          components.stockRule === MixerService.STOCK_RULE_PACKAGING_STOCK
+            ? "PackagingItemStock"
+            : "ItemStock",
+      },
+      components.stockRule,
     );
 
     return record;

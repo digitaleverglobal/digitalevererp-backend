@@ -705,6 +705,12 @@ db.itemRequisition =
     DataTypes,
   );
 
+db.packagingItemRequisition =
+  require("../app/modules/packagingItemRequisition/packagingItemRequisition.model")(
+    db.sequelize,
+    DataTypes,
+  );
+
 db.assetsRequisition =
   require("../app/modules/assetsRequisition/assetsRequisition.model")(
     db.sequelize,
@@ -1825,6 +1831,12 @@ db.supplierHistory.belongsTo(db.itemRequisition, {
 
 db.supplier.hasMany(db.itemRequisition, { foreignKey: "supplierId" });
 db.itemRequisition.belongsTo(db.supplier, {
+  foreignKey: "supplierId",
+  as: "supplier",
+});
+
+db.supplier.hasMany(db.packagingItemRequisition, { foreignKey: "supplierId" });
+db.packagingItemRequisition.belongsTo(db.supplier, {
   foreignKey: "supplierId",
   as: "supplier",
 });

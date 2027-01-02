@@ -42,6 +42,20 @@ const MIXER_META_PREFIX = "\n__MIXER_META__=";
 const MIXER_ENTRY_TYPE = "mixer";
 const COMBO_PRODUCTION_ENTRY_TYPE = "combo_production";
 
+// Stock rule of a Mixer entry. New entries take packaging from Packaging Item
+// Stock (rows keyed by packagingItemId) and manufacture items only from Factory
+// Stock. Entries saved before this rule have no flag and keep their old
+// behaviour (packaging rows keyed by itemMasterId, Item Stock fallback) — an
+// edit keeps the rule the entry was saved with.
+const STOCK_RULE_PACKAGING_STOCK = "packagingStock";
+const LEGACY_STOCK_RULE = "legacy";
+const ruleOf = (meta) =>
+  meta?.stockRule === STOCK_RULE_PACKAGING_STOCK
+    ? STOCK_RULE_PACKAGING_STOCK
+    : LEGACY_STOCK_RULE;
+const packagingKeyOf = (rule) =>
+  rule === STOCK_RULE_PACKAGING_STOCK ? "packagingItemId" : "itemMasterId";
+
 // Combo Production runs are Mixer rows but log their stock movements under
 // their own source type so Stock Movement keeps the two apart.
 const movementSourceType = (mixerRecord) =>
@@ -242,6 +256,7 @@ const buildMixerNote = (
   warehouseId = null,
   packagingItems = [],
   outputPrices = {},
+  stockRule = LEGACY_STOCK_RULE,
 ) => {
   const displayNote = String(note || "").trim();
   const serializedVariants = normalizeOutputVariants(variants);
@@ -275,15 +290,16 @@ const buildMixerNote = (
               ? value * quantity
               : toNumber(item.unitValue);
 
+          const packagingKey = packagingKeyOf(stockRule);
           return {
-            itemMasterId: Number(item?.itemMasterId),
+            [packagingKey]: Number(item?.[packagingKey]),
             unitValue,
             value,
             quantity,
             unit: item?.unit || "Pcs",
           };
         })
-        .filter((item) => item.itemMasterId && item.unitValue > 0)
+        .filter((item) => item[packagingKeyOf(stockRule)] && item.unitValue > 0)
     : [];
 
   if (
@@ -304,6 +320,9 @@ const buildMixerNote = (
       : null,
     manufacturerName: manufacturer?.manufacturerName || null,
     stockSource: manufacturer?.manufacturerId ? "manufactureStock" : "itemMaster",
+    ...(stockRule === STOCK_RULE_PACKAGING_STOCK
+      ? { stockRule: STOCK_RULE_PACKAGING_STOCK }
+      : {}),
     variants: serializedVariants,
     warehouseId: warehouseId ? Number(warehouseId) : null,
     purchase_price: toNumber(outputPrices.purchase_price),
@@ -355,6 +374,7 @@ const parseMixerNote = (note = "") => {
           })
           .filter((item) => item.manufactureId && item.unitValue > 0)
       : [];
+    const packagingKey = packagingKeyOf(ruleOf(parsedMeta));
     const packagingItems = Array.isArray(parsedMeta?.packagingItems)
       ? parsedMeta.packagingItems
           .map((item) => {
@@ -369,14 +389,14 @@ const parseMixerNote = (note = "") => {
                 : toNumber(item.quantity);
 
             return {
-              itemMasterId: Number(item?.itemMasterId),
+              [packagingKey]: Number(item?.[packagingKey]),
               unitValue,
               value,
               quantity,
               unit: item?.unit || "Pcs",
             };
           })
-          .filter((item) => item.itemMasterId && item.unitValue > 0)
+          .filter((item) => item[packagingKey] && item.unitValue > 0)
       : [];
 
     return {
@@ -386,6 +406,7 @@ const parseMixerNote = (note = "") => {
       manufacturerId,
       manufacturerName: parsedMeta?.manufacturerName || null,
       stockSource: parsedMeta?.stockSource || null,
+      stockRule: ruleOf(parsedMeta),
       variants: normalizeOutputVariants(parsedMeta?.variants),
       warehouseId: parsedMeta?.warehouseId ? Number(parsedMeta.warehouseId) : null,
       purchase_price: toNumber(parsedMeta?.purchase_price),
@@ -400,6 +421,7 @@ const parseMixerNote = (note = "") => {
       manufacturerId: null,
       manufacturerName: null,
       stockSource: null,
+      stockRule: LEGACY_STOCK_RULE,
       variants: [],
       warehouseId: null,
       purchase_price: 0,
@@ -449,17 +471,21 @@ const aggregateMixItems = (mixItems = []) => {
   return totals;
 };
 
-const aggregatePackagingItems = (packagingItems = []) => {
+const aggregatePackagingItems = (
+  packagingItems = [],
+  stockRule = LEGACY_STOCK_RULE,
+) => {
   const totals = new Map();
+  const packagingKey = packagingKeyOf(stockRule);
 
   for (const item of packagingItems) {
-    const itemMasterId = Number(item?.itemMasterId);
+    const stockId = Number(item?.[packagingKey]);
     const baseStock = toBaseStockPayload(item?.unit || "Pcs", item?.unitValue);
     const unitValue = toNumber(baseStock.unitValue);
 
-    if (!itemMasterId || unitValue <= 0) continue;
+    if (!stockId || unitValue <= 0) continue;
 
-    totals.set(itemMasterId, toNumber(totals.get(itemMasterId)) + unitValue);
+    totals.set(stockId, toNumber(totals.get(stockId)) + unitValue);
   }
 
   return totals;
@@ -530,6 +556,7 @@ const assertMixerRowUnits = async ({
   packagingItems,
   manufacturerId,
   transaction,
+  stockRule = LEGACY_STOCK_RULE,
 }) => {
   for (const row of Array.isArray(mixItems) ? mixItems : []) {
     const item = await ItemMaster.findOne({
@@ -550,11 +577,65 @@ const assertMixerRowUnits = async ({
   }
 
   for (const row of Array.isArray(packagingItems) ? packagingItems : []) {
+    if (stockRule === STOCK_RULE_PACKAGING_STOCK) {
+      const stockRow = await db.packagingItemStock.findOne({
+        where: { packagingItemId: Number(row?.packagingItemId || 0) },
+        order: [["createdAt", "ASC"]],
+        transaction,
+      });
+      assertUnitMatchesStockRow(stockRow, row?.unit, "Packaging Item Stock");
+      continue;
+    }
     const item = await ItemMaster.findOne({
       where: { Id: Number(row?.itemMasterId || 0) },
       transaction,
     });
     assertUnitMatchesStockRow(item, row?.unit);
+  }
+};
+
+// Under the current rule, manufacture items need a manufacturer (they come
+// from its Factory Stock) and packaging rows must name a Packaging Item.
+const assertStockRuleRows = ({
+  stockRule,
+  mixItems,
+  packagingItems,
+  manufacturerId,
+}) => {
+  if (stockRule !== STOCK_RULE_PACKAGING_STOCK) {
+    // Old entries keep Item Stock packaging; a row from the new picker would be
+    // silently ignored there, so refuse it instead.
+    const wrongRow = (Array.isArray(packagingItems) ? packagingItems : []).find(
+      (row) =>
+        toNumber(row?.unitValue) > 0 &&
+        !(Number(row?.itemMasterId) > 0) &&
+        Number(row?.packagingItemId) > 0,
+    );
+    if (wrongRow) {
+      throw new ApiError(
+        400,
+        "This Mixer entry uses the old packaging rule — its packaging must be picked from Item Stock",
+      );
+    }
+    return;
+  }
+  const hasMix = (Array.isArray(mixItems) ? mixItems : []).some(
+    (row) => Number(row?.manufactureId) > 0 && toNumber(row?.unitValue ?? row?.value) > 0,
+  );
+  if (hasMix && !manufacturerId) {
+    throw new ApiError(
+      400,
+      "Manufacturer is required: manufacture items are taken from Factory Stock",
+    );
+  }
+  const badPackaging = (Array.isArray(packagingItems) ? packagingItems : []).find(
+    (row) => toNumber(row?.unitValue) > 0 && !(Number(row?.packagingItemId) > 0),
+  );
+  if (badPackaging) {
+    throw new ApiError(
+      400,
+      "Packaging rows must be picked from Packaging Item Stock",
+    );
   }
 };
 
@@ -742,6 +823,7 @@ const getStoredStockContext = async (mixerRecord, transaction) => {
     manufacturerName:
       parsed.manufacturerName || mixerRecord?.manufacturerName || null,
     stockSource: parsed.stockSource || null,
+    stockRule: parsed.stockRule || LEGACY_STOCK_RULE,
     variants: parsed.variants || [],
     warehouseId: parsed.warehouseId || null,
     purchase_price: parsed.purchase_price || 0,
@@ -1306,7 +1388,16 @@ const reconcilePackagingStock = async (
   nextPackagingItems,
   transaction,
   movementContext = null,
+  stockRule = LEGACY_STOCK_RULE,
 ) => {
+  if (stockRule === STOCK_RULE_PACKAGING_STOCK) {
+    return reconcilePackagingItemStock(
+      previousPackagingItems,
+      nextPackagingItems,
+      transaction,
+      movementContext,
+    );
+  }
   const previousTotals = aggregatePackagingItems(previousPackagingItems);
   const nextTotals = aggregatePackagingItems(nextPackagingItems);
   const itemMasterIds = new Set([
@@ -1382,6 +1473,117 @@ const reconcilePackagingStock = async (
   }
 };
 
+// Packaging Item Stock (current rule): same FIFO + average bookkeeping as the
+// Packaging Factory move — consume the oldest cost layers, keep the stock row's
+// average cost, and log the movement as PackagingItemStock.
+const reconcilePackagingItemStock = async (
+  previousPackagingItems,
+  nextPackagingItems,
+  transaction,
+  movementContext = null,
+) => {
+  const pkgFifo = require("../../../shared/packagingFifoCostLayers");
+  const previousTotals = aggregatePackagingItems(
+    previousPackagingItems,
+    STOCK_RULE_PACKAGING_STOCK,
+  );
+  const nextTotals = aggregatePackagingItems(
+    nextPackagingItems,
+    STOCK_RULE_PACKAGING_STOCK,
+  );
+  const packagingItemIds = new Set([
+    ...previousTotals.keys(),
+    ...nextTotals.keys(),
+  ]);
+
+  for (const packagingItemId of packagingItemIds) {
+    const delta =
+      toNumber(previousTotals.get(packagingItemId)) -
+      toNumber(nextTotals.get(packagingItemId));
+    if (!delta) continue;
+
+    const stockRow = await db.packagingItemStock.findOne({
+      where: { packagingItemId },
+      order: [["createdAt", "ASC"]],
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
+    if (!stockRow) {
+      throw new ApiError(
+        404,
+        `Packaging Item Stock ${packagingItemId} not found`,
+      );
+    }
+
+    const currentStockPayload = toBaseStockPayload(
+      stockRow.unit,
+      stockRow.unitValue,
+    );
+    const availableStock = toNumber(currentStockPayload.unitValue);
+    if (delta < 0 && availableStock < Math.abs(delta)) {
+      throw new ApiError(
+        400,
+        `${stockRow.name} stock not enough. Available: ${availableStock}`,
+      );
+    }
+
+    if (delta < 0) {
+      await pkgFifo.consumeFifo({
+        transaction,
+        packagingItemId,
+        quantity: -delta,
+      });
+    } else {
+      const unitCost = await pkgFifo.currentUnitCost({
+        transaction,
+        packagingItemId,
+      });
+      await pkgFifo.openLayer({
+        transaction,
+        packagingItemId,
+        unitCost,
+        quantity: delta,
+        receivedDate: new Date().toISOString().slice(0, 10),
+        sourceType: "Mixer",
+        sourceMovementId: movementContext?.sourceId || null,
+      });
+    }
+
+    const updatedStockRow = await stockRow.update(
+      {
+        unit: currentStockPayload.isConvertedUnit
+          ? currentStockPayload.unit
+          : stockRow.unit,
+        unitValue: availableStock + delta,
+        cost: costAtCurrentAverage(
+          stockRow.cost,
+          availableStock,
+          availableStock + delta,
+        ),
+      },
+      { transaction },
+    );
+    await pkgFifo.syncItemStockCost({ transaction, packagingItemId });
+    await logStockMovement({
+      transaction,
+      ...movementContext,
+      stockType: movementContext?.stockType || "PackagingItemStock",
+      stockRow: updatedStockRow,
+      itemId: null,
+      productId: null,
+      name: stockRow.name,
+      variant: null,
+      variantKey: null,
+      unit: currentStockPayload.isConvertedUnit
+        ? currentStockPayload.unit
+        : stockRow.unit || "Pcs",
+      quantityChange: delta,
+      balanceBefore: availableStock,
+      balanceAfter: availableStock + delta,
+    });
+  }
+};
+
 const sanitizeMixerRecord = (record) => {
   if (!record) return record;
 
@@ -1394,6 +1596,7 @@ const sanitizeMixerRecord = (record) => {
     purchase_price,
     purchase_price_custom,
     sale_price,
+    stockRule,
   } = parseMixerNote(record.note);
   if (typeof record.setDataValue === "function") {
     record.setDataValue("note", displayNote || null);
@@ -1404,6 +1607,7 @@ const sanitizeMixerRecord = (record) => {
     record.setDataValue("purchase_price", purchase_price || 0);
     record.setDataValue("purchase_price_custom", Boolean(purchase_price_custom));
     record.setDataValue("sale_price", sale_price || 0);
+    record.setDataValue("stockRule", stockRule || LEGACY_STOCK_RULE);
     record.setDataValue("unitWage", toNumber(record.unitWage));
     record.setDataValue("othersCost", toNumber(record.othersCost));
     record.setDataValue("wageAmount", toNumber(record.wageAmount));
@@ -1417,6 +1621,7 @@ const sanitizeMixerRecord = (record) => {
     warehouseId: warehouseId || null,
     mixItems: mixItems || [],
     packagingItems: packagingItems || [],
+    stockRule: stockRule || LEGACY_STOCK_RULE,
     purchase_price: purchase_price || 0,
     purchase_price_custom: Boolean(purchase_price_custom),
     sale_price: sale_price || 0,
@@ -1500,6 +1705,13 @@ const insertIntoDB = async (payload, internal = {}) => {
       packagingItems,
       manufacturerId: Number(manufacturerId || 0) || null,
       transaction: t,
+      stockRule: STOCK_RULE_PACKAGING_STOCK,
+    });
+    assertStockRuleRows({
+      stockRule: STOCK_RULE_PACKAGING_STOCK,
+      mixItems,
+      packagingItems,
+      manufacturerId: Number(manufacturerId || 0) || null,
     });
     // A user-entered (custom) Purchase Price wins over the recipe costing;
     // the flag is kept in the note meta so later edits keep honouring it.
@@ -1507,7 +1719,11 @@ const insertIntoDB = async (payload, internal = {}) => {
     outputPrices.purchase_price = outputPrices.purchase_price_custom
       ? parseCustomPurchasePrice(purchase_price)
       : await calculateMixerPurchasePrice({
-          mixItems, packagingItems, combo: outputQuantity, unitWage,
+          mixItems,
+          // Packaging is stock only: it never adds to the product's purchase
+          // price or unit cost (new-rule entries).
+          packagingItems: [],
+          combo: outputQuantity, unitWage,
           othersCost: mixerOthersCost, manufacturerId, transaction: t,
         });
     outputVariants.forEach((variant) => { variant.purchase_price = outputPrices.purchase_price; });
@@ -1525,6 +1741,7 @@ const insertIntoDB = async (payload, internal = {}) => {
       warehouseId,
       packagingItems,
       outputPrices,
+      STOCK_RULE_PACKAGING_STOCK,
     );
 
     const result = await Mixer.create(
@@ -1572,12 +1789,18 @@ const insertIntoDB = async (payload, internal = {}) => {
         stockType: "FactoryStock",
       },
     );
-    await reconcilePackagingStock([], packagingItems || [], t, {
-      sourceType: movementSourceType(result),
-      sourceId: result.Id,
-      operation: "CREATE",
-      stockType: "ItemStock",
-    });
+    await reconcilePackagingStock(
+      [],
+      packagingItems || [],
+      t,
+      {
+        sourceType: movementSourceType(result),
+        sourceId: result.Id,
+        operation: "CREATE",
+        stockType: "PackagingItemStock",
+      },
+      STOCK_RULE_PACKAGING_STOCK,
+    );
     await addMixerOutputToInventory(
       productData,
       outputQuantity,
@@ -1713,12 +1936,21 @@ const deleteIdFromDB = async (id) => {
         stockType: "FactoryStock",
       },
     );
-    await reconcilePackagingStock(existingContext.packagingItems || [], [], t, {
-      sourceType: movementSourceType(existing),
-      sourceId: existing.Id,
-      operation: "DELETE",
-      stockType: "ItemStock",
-    });
+    await reconcilePackagingStock(
+      existingContext.packagingItems || [],
+      [],
+      t,
+      {
+        sourceType: movementSourceType(existing),
+        sourceId: existing.Id,
+        operation: "DELETE",
+        stockType:
+          existingContext.stockRule === STOCK_RULE_PACKAGING_STOCK
+            ? "PackagingItemStock"
+            : "ItemStock",
+      },
+      existingContext.stockRule,
+    );
     await reconcileMixerWageTransaction(
       {
         manufacturerId: existing.manufacturerId,
@@ -1859,6 +2091,13 @@ const updateOneFromDB = async (id, payload) => {
       packagingItems,
       manufacturerId: nextManufacturerId || null,
       transaction: t,
+      stockRule: previousContext.stockRule,
+    });
+    assertStockRuleRows({
+      stockRule: previousContext.stockRule,
+      mixItems: nextMixItems,
+      packagingItems: nextPackagingItems,
+      manufacturerId: nextManufacturerId || null,
     });
     const nextManufacturer =
       nextManufacturerId &&
@@ -1898,7 +2137,12 @@ const updateOneFromDB = async (id, payload) => {
             : purchase_price,
         )
       : await calculateMixerPurchasePrice({
-          mixItems: nextMixItems, packagingItems: nextPackagingItems,
+          mixItems: nextMixItems,
+          // New-rule entries: packaging never enters the purchase price.
+          packagingItems:
+            previousContext.stockRule === STOCK_RULE_PACKAGING_STOCK
+              ? []
+              : nextPackagingItems,
           combo: nextCombo, unitWage: nextUnitWage, othersCost: nextOthersCost,
           manufacturerId: nextManufacturerId, transaction: t,
         });
@@ -1931,8 +2175,12 @@ const updateOneFromDB = async (id, payload) => {
         sourceType: "Mixer",
         sourceId: lockedMixer.Id,
         operation: "UPDATE",
-        stockType: "ItemStock",
+        stockType:
+          previousContext.stockRule === STOCK_RULE_PACKAGING_STOCK
+            ? "PackagingItemStock"
+            : "ItemStock",
       },
+      previousContext.stockRule,
     );
     const nextProductData = productData || {
       Id: Number(nextProductId),
@@ -2050,6 +2298,7 @@ const updateOneFromDB = async (id, payload) => {
       nextWarehouseId,
       nextPackagingItems,
       nextOutputPrices,
+      previousContext.stockRule,
     );
 
     const data = {
@@ -2125,6 +2374,9 @@ const MixerService = {
   removeMixerOutputFromInventory,
   reconcileManufactureStock,
   reconcilePackagingStock,
+  STOCK_RULE_PACKAGING_STOCK,
+  LEGACY_STOCK_RULE,
+  packagingKeyOf,
   getAllFromDB,
   insertIntoDB,
   deleteIdFromDB,
